@@ -1,0 +1,73 @@
+name: Go CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -mod=readonly
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          # Single source of truth for the Go version is go.mod.
+          go-version-file: go.mod
+          # Module and build cache keyed on go.sum.
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          # v2 config (.golangci.yml with version: "2"). Pin to the version used locally.
+          version: v2.6
+          args: --timeout=5m
+
+      - name: go test
+        run: go test -race -shuffle=on ./...
+
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+  postgres:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make up
+      - run: make migrate
+      - run: |
+          curl -fsS http://127.0.0.1:8090/healthz
+          curl -fsS http://127.0.0.1:8090/api/state | grep -q Today
+          docker compose exec -T db psql -U postgres -d pulseup -Atc 'SELECT count(*) FROM users' | grep -qx 4
+      - run: make backup
+      - if: always()
+        run: make down

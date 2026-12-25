@@ -1,0 +1,67 @@
+name: pulseup
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pulseup
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run make init}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Run make init}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/init-db.sh:/docker-entrypoint-initdb.d/10-pulseup.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "pulseup"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    stop_grace_period: 15s
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PULSEUP_MODE: server
+      PULSEUP_HTTPS: ${DOMAIN:+true}
+      DATABASE_URL: postgres://pulseup:${APP_DB_PASSWORD:?Run make init}@db:5432/pulseup?sslmode=disable
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:?Run make init}
+      INITIAL_MANAGER_PASSWORD: ${INITIAL_MANAGER_PASSWORD:?Run make init}
+      INITIAL_CLIENT_PASSWORD: ${INITIAL_CLIENT_PASSWORD:?Run make init}
+      INITIAL_GUEST_PASSWORD: ${INITIAL_GUEST_PASSWORD:?Run make init}
+    ports:
+      - "127.0.0.1:${LOCAL_PORT:-8090}:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 12s
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      SITE_ADDRESS: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
